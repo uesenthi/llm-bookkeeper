@@ -1,0 +1,16 @@
+# Default configuration for llm-bookkeeper.
+# Every value can be overridden via the LLMBK_* environment variables (see README).
+
+[app]
+staging_dir = "./staging"
+target_dir = "./target"
+
+[thresholds]
+poll_interval_seconds = 5
+size_stability_polls = 2
+burst_window_seconds = 3
+max_read_chars = 8192
+
+[endpoints]
+embedding = "https://api.openai.com/v1/embeddings"
+vision = "https://api.openai.com/v1/chat/completions"
