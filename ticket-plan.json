@@ -1,0 +1,496 @@
+{
+  "project": {
+    "name": "File Index & LLM Lookup Service",
+    "description": "Staging-to-target file ingestion with text indexing, an active glossary, image quality/face processing, duplicate (burst) detection, and an MCP server for LLM lookup, tagging, and reorganization.",
+    "conventions": {
+      "effort": {
+        "S": "<1 day",
+        "M": "1-3 days",
+        "L": "3+ days"
+      },
+      "definition_of_done": [
+        "Tests added and passing",
+        "Logs for new code paths",
+        "Config documented in README",
+        "No TODOs left in the code path"
+      ],
+      "ticket_schema": {
+        "id": "string, unique",
+        "title": "string",
+        "effort": "S | M | L",
+        "depends_on": "array of ticket ids, empty if none",
+        "description": "string",
+        "acceptance_criteria": "array of strings",
+        "notes": "optional string"
+      }
+    }
+  },
+  "phases": [
+    {
+      "id": "phase-0",
+      "name": "Foundations",
+      "tickets": [
+        {
+          "id": "T-001",
+          "title": "Project scaffolding + config",
+          "effort": "S",
+          "depends_on": [],
+          "description": "Python 3.11 project (poetry or uv), package layout, TOML/env config with: staging dir, target dir, thresholds, embedding/vision endpoints.",
+          "acceptance_criteria": [
+            "app --check validates config and exits 0",
+            "Missing directories fail fast",
+            "All config values documented in README"
+          ]
+        },
+        {
+          "id": "T-002",
+          "title": "SQLite schema + storage layer",
+          "effort": "M",
+          "depends_on": ["T-001"],
+          "description": "Tables: files, groups, file_tags, file_metadata, chunks, file_fts (FTS5), events; WAL mode; single Store class wrapping all DB access with transactional methods.",
+          "acceptance_criteria": [
+            "Schema migration runs idempotently",
+            "Every write goes through Store",
+            "Unit tests cover inserts/reads"
+          ]
+        },
+        {
+          "id": "T-003",
+          "title": "Test harness + CI",
+          "effort": "M",
+          "depends_on": ["T-001"],
+          "description": "pytest setup, fixtures that create temp staging/target dirs with synthetic files, GitHub Actions (lint + tests).",
+          "acceptance_criteria": [
+            "pytest passes in CI",
+            "Fixture helpers make_text_file() and make_image_file() available for later phases"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "phase-1",
+      "name": "Core Ingest (Text Lane)",
+      "tickets": [
+        {
+          "id": "T-004",
+          "title": "Staging watcher",
+          "effort": "S",
+          "depends_on": ["T-003"],
+          "description": "Polling loop (e.g., every 5s) with debounce; ignores subdirectories and hidden files initially.",
+          "acceptance_criteria": [
+            "New file detected within one poll cycle",
+            "File appearing mid-read (still being copied) is not picked up until stable (size check across two polls)"
+          ]
+        },
+        {
+          "id": "T-005",
+          "title": "Ingest queue + dedup",
+          "effort": "M",
+          "depends_on": ["T-004", "T-002"],
+          "description": "FIFO queue, single worker; SHA-256 dedup; mark status = processing before work.",
+          "acceptance_criteria": [
+            "Same file reappears -> skipped",
+            "Crash mid-ingest -> re-processed exactly once (idempotency test with simulated crash)"
+          ]
+        },
+        {
+          "id": "T-006",
+          "title": "Text extractors",
+          "effort": "M",
+          "depends_on": ["T-002"],
+          "description": "Extractors for .txt, .md, .csv, .json; registry pattern (extension -> extractor); returns raw text.",
+          "acceptance_criteria": [
+            "Each format round-trips through a test fixture",
+            "Unsupported extension -> failed status, not crash"
+          ]
+        },
+        {
+          "id": "T-007",
+          "title": "Chunking + FTS5 index",
+          "effort": "M",
+          "depends_on": ["T-006"],
+          "description": "Chunk text (500-1000 tokens, overlap); insert into chunks + FTS5 in one transaction.",
+          "acceptance_criteria": [
+            "Chunk count for a 10k-word doc is deterministic",
+            "FTS query returns the right chunks"
+          ]
+        },
+        {
+          "id": "T-008",
+          "title": "Move to target",
+          "effort": "M",
+          "depends_on": ["T-007"],
+          "description": "Atomic rename to target/unsorted/<name>; name collision -> append hash prefix; same-filesystem guarantee.",
+          "acceptance_criteria": [
+            "Move survives a kill -9 mid-batch (no file lost, no duplicate)",
+            "Collision produces <name>-<hash8>.ext"
+          ]
+        },
+        {
+          "id": "T-009",
+          "title": "Status lifecycle + failure handling",
+          "effort": "M",
+          "depends_on": ["T-005", "T-008"],
+          "description": "Transitions: new -> processing -> indexed -> deleted; failures go to staging/.failed/ with error logged; retry on next poll.",
+          "acceptance_criteria": [
+            "Failing extractor leaves file in quarantine with status = failed",
+            "Fixing the extractor recovers the file without re-indexing unchanged content"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "phase-2",
+      "name": "Glossary & Grouping",
+      "tickets": [
+        {
+          "id": "T-010",
+          "title": "Group model",
+          "effort": "S",
+          "depends_on": ["T-002"],
+          "description": "groups table; create group -> creates target subdirectory; path stored as relative.",
+          "acceptance_criteria": [
+            "create_group('a/b') creates nested dirs",
+            "Group names validated (no '..', no slashes unless intended)"
+          ]
+        },
+        {
+          "id": "T-011",
+          "title": "group_file operation",
+          "effort": "M",
+          "depends_on": ["T-010"],
+          "description": "Move one file to a group: compute path, atomic move, update files.current_path/group_id, log events.",
+          "acceptance_criteria": [
+            "Glossary reflects new path immediately",
+            "Index untouched (content-based)"
+          ]
+        },
+        {
+          "id": "T-012",
+          "title": "Batch reorganize",
+          "effort": "M",
+          "depends_on": ["T-011"],
+          "description": "reorganize(pairs, dry_run): plan all moves, report conflicts, execute; dry-run returns the plan only.",
+          "acceptance_criteria": [
+            "Dry-run changes nothing on disk or DB",
+            "A failed batch leaves a consistent state (all-or-nothing per file, logged)"
+          ]
+        },
+        {
+          "id": "T-013",
+          "title": "Deletion + tombstone",
+          "effort": "S",
+          "depends_on": ["T-009"],
+          "description": "Delete file from disk + set status = deleted; keep row and events.",
+          "acceptance_criteria": [
+            "Deleted file excluded from list_files by default but retrievable via status=deleted",
+            "Index of primary stays intact"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "phase-3",
+      "name": "MCP Server",
+      "tickets": [
+        {
+          "id": "T-014",
+          "title": "MCP server scaffolding",
+          "effort": "M",
+          "depends_on": ["T-002"],
+          "description": "mcp SDK, stdio transport; tool registration with JSON schemas; all tools validate inputs and return structured errors.",
+          "acceptance_criteria": [
+            "MCP client (e.g., mcp CLI or Cursor) can list tools",
+            "Invalid input -> tool error, not exception"
+          ]
+        },
+        {
+          "id": "T-015",
+          "title": "search_files (FTS)",
+          "effort": "M",
+          "depends_on": ["T-014", "T-007"],
+          "description": "Hybrid-ready search: FTS5 over chunks; filters for group/tag/status; returns id, name, path, group, tags, snippet, score.",
+          "acceptance_criteria": [
+            "Query over a 100-file fixture returns top-10 correct files",
+            "Filters combine correctly"
+          ]
+        },
+        {
+          "id": "T-016",
+          "title": "get_file + read_file",
+          "effort": "S",
+          "depends_on": ["T-014"],
+          "description": "get_file(id) -> full metadata; read_file(id, offset, max_chars) -> capped text (default 8k chars).",
+          "acceptance_criteria": [
+            "Cap is enforced regardless of doc size",
+            "Unknown id -> clean error"
+          ]
+        },
+        {
+          "id": "T-017",
+          "title": "list_files + list_groups",
+          "effort": "S",
+          "depends_on": ["T-014"],
+          "description": "Paginated listing with filters; group tree output.",
+          "acceptance_criteria": [
+            "Pagination is stable across pages",
+            "Matches glossary exactly"
+          ]
+        },
+        {
+          "id": "T-018",
+          "title": "tag_file + add_metadata",
+          "effort": "M",
+          "depends_on": ["T-014"],
+          "description": "LLM-provided writes: tag_file(id, add, remove, source='llm'), add_metadata(id, data) with schema validation; updates FTS where relevant.",
+          "acceptance_criteria": [
+            "Invalid JSON -> rejected",
+            "Tags deduped",
+            "Search reflects new tags within one poll"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "phase-4",
+      "name": "Image Lane v1",
+      "tickets": [
+        {
+          "id": "T-019",
+          "title": "Image routing",
+          "effort": "S",
+          "depends_on": ["T-005"],
+          "description": "Extension/mime sniffing routes PNG/JPEG/HEIC/WebP to image lane; files.kind set.",
+          "acceptance_criteria": [
+            ".png never touches the text extractors",
+            "Unknown binary -> failed + quarantine"
+          ]
+        },
+        {
+          "id": "T-020",
+          "title": "Quality metrics + composite score",
+          "effort": "M",
+          "depends_on": ["T-019"],
+          "description": "OpenCV/numpy: sharpness (Laplacian variance), exposure, contrast, saturation, noise, horizon tilt, composition (rule-of-thirds), occlusion; weighted composite to 0-100; weights configurable.",
+          "acceptance_criteria": [
+            "A blurry test image scores < 40 and a clean one > 80",
+            "Per-metric breakdown stored in images table"
+          ]
+        },
+        {
+          "id": "T-021",
+          "title": "Perceptual hash + image embedding",
+          "effort": "S",
+          "depends_on": ["T-019"],
+          "description": "dHash/pHash at ingest; image embedding (CLIP or ResNet features) stored as BLOB.",
+          "acceptance_criteria": [
+            "Hash of same image (different compression) has distance <= 5",
+            "Embedding cosine for same image ~ 1.0"
+          ]
+        },
+        {
+          "id": "T-022",
+          "title": "Burst window + stage-1 matching",
+          "effort": "M",
+          "depends_on": ["T-021"],
+          "description": "In-memory ring buffer of last W seconds; new file compared by hash distance or embedding cosine; candidates collected.",
+          "acceptance_criteria": [
+            "50 burst frames arrive over 3s -> all matched as one candidate set",
+            "A different photo 2s later -> not matched"
+          ]
+        },
+        {
+          "id": "T-023",
+          "title": "Primary selection + burst finalization",
+          "effort": "M",
+          "depends_on": ["T-022", "T-020"],
+          "description": "Background timer finalizes bursts after quiet period; primary = highest score with no blinks (placeholder: no occlusion); others marked status = duplicate, primary_id set; bursts/burst_members populated.",
+          "acceptance_criteria": [
+            "Burst with one blurry frame -> the sharp one is primary",
+            "Duplicates carry pointer",
+            "Finalization idempotent"
+          ]
+        },
+        {
+          "id": "T-024",
+          "title": "Duplicate cleanup",
+          "effort": "M",
+          "depends_on": ["T-023"],
+          "description": "Archive/delete non-primary files to archive dir; tombstone rows; keep primary index.",
+          "acceptance_criteria": [
+            "delete_duplicates(burst_id) leaves primary intact",
+            "Second call is no-op"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "phase-5",
+      "name": "Faces & People",
+      "tickets": [
+        {
+          "id": "T-025",
+          "title": "Face detection + landmarks",
+          "effort": "M",
+          "depends_on": ["T-019"],
+          "description": "RetinaFace/MediaPipe; store faces rows (bbox, landmarks, confidence).",
+          "acceptance_criteria": [
+            "Detection on a test crowd image finds expected faces",
+            "Runs in < 2s per image"
+          ]
+        },
+        {
+          "id": "T-026",
+          "title": "Face embeddings + blink detection",
+          "effort": "M",
+          "depends_on": ["T-025"],
+          "description": "ArcFace embeddings; Eye Aspect Ratio -> is_blinking; occlusion flag from bbox.",
+          "acceptance_criteria": [
+            "Blinking frame -> is_blinking = true on that face",
+            "Embedding stable across lighting (cosine > 0.7 for same person)"
+          ]
+        },
+        {
+          "id": "T-027",
+          "title": "People catalog + clustering",
+          "effort": "M",
+          "depends_on": ["T-026", "T-002"],
+          "description": "Incremental matching against centroids; thresholds; pending band -> review queue; people table maintained.",
+          "acceptance_criteria": [
+            "100 frames of 3 people -> exactly 3 people entries (no false merges)",
+            "One ambiguous match lands in pending, not silently merged"
+          ]
+        },
+        {
+          "id": "T-028",
+          "title": "Stage-2 face-match duplicate detection",
+          "effort": "M",
+          "depends_on": ["T-027", "T-022"],
+          "description": "Face-set Jaccard >= 0.8 + embedding cosine >= 0.85 -> same burst; catches 'someone stepped out of frame' cases.",
+          "acceptance_criteria": [
+            "Two frames with same people but one person moved -> same burst",
+            "Different group of people, similar background -> different bursts"
+          ]
+        },
+        {
+          "id": "T-029",
+          "title": "People MCP tools",
+          "effort": "M",
+          "depends_on": ["T-014", "T-027"],
+          "description": "list_people, list_faces, rename_person, merge_people, delete_person (cascade).",
+          "acceptance_criteria": [
+            "Merge reassigns faces and recomputes centroid",
+            "delete_person erases biometric data (right to erasure)"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "phase-6",
+      "name": "Vision Analysis",
+      "tickets": [
+        {
+          "id": "T-030",
+          "title": "Server-side vision analysis",
+          "effort": "M",
+          "depends_on": ["T-019"],
+          "description": "Configurable vision endpoint; async job after move; produces description (scene/people/actions/objects/mood); retries with backoff.",
+          "acceptance_criteria": [
+            "Image searchable by description within minutes of ingest",
+            "API outage doesn't block ingest"
+          ]
+        },
+        {
+          "id": "T-031",
+          "title": "Description in FTS + LLM override",
+          "effort": "S",
+          "depends_on": ["T-030", "T-015"],
+          "description": "Description inserted into FTS; add_metadata (from LLM via MCP) can replace it.",
+          "acceptance_criteria": [
+            "search_files('kid on the swing') returns the image",
+            "LLM override persists and is reflected in search"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "phase-7",
+      "name": "Semantic Search",
+      "tickets": [
+        {
+          "id": "T-032",
+          "title": "Text chunk embeddings + vector store",
+          "effort": "M",
+          "depends_on": ["T-007", "T-002"],
+          "description": "Embed chunks (OpenAI or local); store in sqlite-vec or numpy-backed in-process store.",
+          "acceptance_criteria": [
+            "Embedding pass completes for full corpus in reasonable time",
+            "Vector store survives restart"
+          ]
+        },
+        {
+          "id": "T-033",
+          "title": "Hybrid ranking",
+          "effort": "M",
+          "depends_on": ["T-032", "T-015"],
+          "description": "Combine FTS + vector scores (weighted or RRF); tag/group filters stay hard constraints.",
+          "acceptance_criteria": [
+            "Semantic query ('the report about Q3 budget') finds the right file by meaning, not exact keywords"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "phase-8",
+      "name": "Hardening",
+      "tickets": [
+        {
+          "id": "T-034",
+          "title": "Security review",
+          "effort": "M",
+          "depends_on": ["T-018", "T-024", "T-029", "T-031"],
+          "description": "Path traversal validation in all moves; group name sanitization; prompt-injection guardrails (file content treated as data); biometric data local-only; MCP auth if HTTP transport is enabled.",
+          "notes": "Run after all feature phases are complete; covers every phase's surface.",
+          "acceptance_criteria": [
+            "Review checklist signed off",
+            "No raw user input reaches filesystem paths unvalidated"
+          ]
+        },
+        {
+          "id": "T-035",
+          "title": "Crash recovery / fault injection",
+          "effort": "M",
+          "depends_on": ["T-005", "T-023"],
+          "description": "Tests: kill process mid-ingest, mid-move, mid-burst-finalization; verify no data loss, no double-indexing.",
+          "notes": "Run after all feature phases are complete.",
+          "acceptance_criteria": [
+            "All three scenarios recover on restart with exactly-once semantics"
+          ]
+        },
+        {
+          "id": "T-036",
+          "title": "Performance at scale",
+          "effort": "M",
+          "depends_on": ["T-022", "T-025"],
+          "description": "Benchmark: 10k images + 100k text files; verify ring buffer stays fast, face detection pool doesn't stall ingest.",
+          "acceptance_criteria": [
+            "Ingest throughput >= X files/min",
+            "Duplicate check < 500ms per file"
+          ]
+        },
+        {
+          "id": "T-037",
+          "title": "Docs + end-to-end acceptance",
+          "effort": "S",
+          "depends_on": ["T-034", "T-035", "T-036"],
+          "description": "Ops doc (run, config, backup, cleanup); MCP tool reference; end-to-end script: drop files -> verify indexed, grouped, searchable, tagged, bursted, cleaned up.",
+          "acceptance_criteria": [
+            "A fresh checkout + venv runs the full flow from the doc",
+            "Acceptance script passes green"
+          ]
+        }
+      ]
+    }
+  ]
+}
+
