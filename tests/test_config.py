@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from llm_bookkeeper.cli import main
 from llm_bookkeeper.config import (
     Config,
     ConfigError,
@@ -13,8 +14,6 @@ from llm_bookkeeper.config import (
     check_directories,
     load_config,
 )
-from llm_bookkeeper.cli import main
-
 
 VALID_TOML = textwrap.dedent(
     """\

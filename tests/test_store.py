@@ -1,7 +1,6 @@
 """Tests for the SQLite storage layer."""
 
 import sqlite3
-from pathlib import Path
 
 import pytest
 
