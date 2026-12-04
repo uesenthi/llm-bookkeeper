@@ -4,6 +4,7 @@
 [app]
 staging_dir = "./staging"
 target_dir = "./target"
+db_path = "./llm_bookkeeper.db"
 
 [thresholds]
 poll_interval_seconds = 5

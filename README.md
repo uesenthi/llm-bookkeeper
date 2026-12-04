@@ -28,6 +28,7 @@ variable.
 | --- | --- | --- | --- |
 | `[app] staging_dir` | `LLMBK_STAGING_DIR` | `./staging` | Directory where new files are dropped for ingestion. |
 | `[app] target_dir` | `LLMBK_TARGET_DIR` | `./target` | Directory where ingested files are moved to. |
+| `[app] db_path` | `LLMBK_DB_PATH` | `./llm_bookkeeper.db` | SQLite database file (WAL mode). |
 | `[thresholds] poll_interval_seconds` | `LLMBK_POLL_INTERVAL_SECONDS` | `5` | Seconds between staging-dir poll cycles. |
 | `[thresholds] size_stability_polls` | `LLMBK_SIZE_STABILITY_POLLS` | `2` | Consecutive polls with unchanged file size before a file is considered stable. |
 | `[thresholds] burst_window_seconds` | `LLMBK_BURST_WINDOW_SECONDS` | `3` | Window (seconds) for matching burst/duplicate images. |
