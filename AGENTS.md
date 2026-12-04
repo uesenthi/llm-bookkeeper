@@ -6,3 +6,7 @@
 5. gh pr create --fill
 6. gh pr merge --auto --squash
 Never commit to main directly.
+
+## Issue tracking
+- Every ticket in ticket-plan.json has a GitHub issue (labeled phase-0 through phase-8).
+- PR bodies must reference the ticket issue ("Closes #N") so the issue auto-closes on merge.

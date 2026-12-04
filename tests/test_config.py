@@ -21,6 +21,7 @@ VALID_TOML = textwrap.dedent(
     [app]
     staging_dir = "./staging"
     target_dir = "./target"
+    db_path = "./llm_bookkeeper.db"
 
     [thresholds]
     poll_interval_seconds = 5
@@ -35,10 +36,13 @@ VALID_TOML = textwrap.dedent(
 )
 
 
-def _make_config(staging_dir: Path, target_dir: Path, config_path: Path) -> Config:
+def _make_config(
+    staging_dir: Path, target_dir: Path, db_path: Path, config_path: Path
+) -> Config:
     return Config(
         staging_dir=staging_dir,
         target_dir=target_dir,
+        db_path=db_path,
         thresholds=Thresholds(
             poll_interval_seconds=5.0,
             size_stability_polls=2,
@@ -64,6 +68,7 @@ def test_load_config(config_file):
     config = load_config(config_file)
     assert config.staging_dir == Path("./staging")
     assert config.target_dir == Path("./target")
+    assert config.db_path == Path("./llm_bookkeeper.db")
     assert config.thresholds.poll_interval_seconds == 5.0
     assert config.thresholds.size_stability_polls == 2
     assert config.thresholds.burst_window_seconds == 3.0
@@ -96,6 +101,13 @@ def test_load_config_missing_key(config_file):
     path = config_file.parent / "no-key.toml"
     path.write_text(VALID_TOML.replace('target_dir = "./target"\n', ""))
     with pytest.raises(ConfigError, match=r"Missing required config value: \[app\] target_dir"):
+        load_config(path)
+
+
+def test_load_config_missing_db_path(config_file):
+    path = config_file.parent / "no-db.toml"
+    path.write_text(VALID_TOML.replace('db_path = "./llm_bookkeeper.db"\n', ""))
+    with pytest.raises(ConfigError, match=r"Missing required config value: \[app\] db_path"):
         load_config(path)
 
 
@@ -135,9 +147,11 @@ def test_load_config_invalid_url(config_file):
 def test_env_var_override(config_file, monkeypatch):
     monkeypatch.setenv("LLMBK_STAGING_DIR", "./staging-override")
     monkeypatch.setenv("LLMBK_EMBEDDING_ENDPOINT", "http://localhost:11434/v1/embeddings")
+    monkeypatch.setenv("LLMBK_DB_PATH", "./override.db")
     config = load_config(config_file)
     assert config.staging_dir == Path("./staging-override")
     assert config.endpoints.embedding == "http://localhost:11434/v1/embeddings"
+    assert config.db_path == Path("./override.db")
     assert config.target_dir == Path("./target")
     assert config.endpoints.vision == "https://api.openai.com/v1/chat/completions"
 
@@ -147,12 +161,14 @@ def test_check_directories_passes_when_present(tmp_path):
     target = tmp_path / "target"
     staging.mkdir()
     target.mkdir()
-    config = _make_config(staging, target, tmp_path / "config.toml")
+    config = _make_config(staging, target, tmp_path / "llm_bookkeeper.db", tmp_path / "config.toml")
     check_directories(config)
 
 
 def test_check_directories_fails_when_missing(tmp_path):
-    config = _make_config(tmp_path / "staging", tmp_path / "target", tmp_path / "config.toml")
+    config = _make_config(
+        tmp_path / "staging", tmp_path / "target", tmp_path / "llm_bookkeeper.db", tmp_path / "config.toml"
+    )
     with pytest.raises(ConfigError, match="Required directories are missing"):
         check_directories(config)
 

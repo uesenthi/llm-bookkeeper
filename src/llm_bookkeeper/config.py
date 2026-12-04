@@ -18,6 +18,7 @@ CONFIG_ENV_VAR = "LLMBK_CONFIG"
 ENV_OVERRIDES = {
     ("app", "staging_dir"): "LLMBK_STAGING_DIR",
     ("app", "target_dir"): "LLMBK_TARGET_DIR",
+    ("app", "db_path"): "LLMBK_DB_PATH",
     ("thresholds", "poll_interval_seconds"): "LLMBK_POLL_INTERVAL_SECONDS",
     ("thresholds", "size_stability_polls"): "LLMBK_SIZE_STABILITY_POLLS",
     ("thresholds", "burst_window_seconds"): "LLMBK_BURST_WINDOW_SECONDS",
@@ -49,6 +50,7 @@ class Endpoints:
 class Config:
     staging_dir: Path
     target_dir: Path
+    db_path: Path
     thresholds: Thresholds
     endpoints: Endpoints
     config_path: Path
@@ -134,6 +136,7 @@ def load_config(config_path: str | Path | None = None) -> Config:
 
     staging_dir = _as_path(_require(raw, "app", "staging_dir"), "app", "staging_dir")
     target_dir = _as_path(_require(raw, "app", "target_dir"), "app", "target_dir")
+    db_path = _as_path(_require(raw, "app", "db_path"), "app", "db_path")
 
     poll_interval_seconds = _as_positive_number(
         _require(raw, "thresholds", "poll_interval_seconds"),
@@ -162,6 +165,7 @@ def load_config(config_path: str | Path | None = None) -> Config:
     config = Config(
         staging_dir=staging_dir,
         target_dir=target_dir,
+        db_path=db_path,
         thresholds=Thresholds(
             poll_interval_seconds=poll_interval_seconds,
             size_stability_polls=size_stability_polls,
